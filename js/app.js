@@ -1,7 +1,8 @@
 // Maisel — screens, hand, turns, score keeper and online play.
 import * as R from './rules.js';
 import { THEMES, tileSVG } from './tiles.js';
-import { getCloud, gamePath, myIndex, newCode, transact } from './store.js';
+import { getCloud, gamePath, myIndex, newCode, playerIn, transact } from './store.js';
+import { sound, clack, whoosh, ding } from './sound.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -10,7 +11,8 @@ const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 /* ================= settings & theme ================= */
-const settings = { handPos: 'bottom', theme: 'classic', table: '', tile: '', hints: true, ...load('sixfold.settings', {}) };
+const settings = { handPos: 'bottom', theme: 'classic', table: '', tile: '', hints: true, sounds: true, ...load('sixfold.settings', {}) };
+sound.on = settings.sounds;
 const saveSettings = () => save('sixfold.settings', settings);
 function theme() {
   const t = THEMES.find(x => x.id === settings.theme) || THEMES[0];
@@ -101,7 +103,8 @@ function openModal(html, onBind) {
   $('modal').classList.add('on');
   onBind?.($('sheet'));
 }
-function closeModal() { $('modal').classList.remove('on'); }
+let onModalClose = null; // clean-up for a dialog that is waiting on something
+function closeModal() { $('modal').classList.remove('on'); const f = onModalClose; onModalClose = null; f?.(); }
 const head = title => `<div class="sheet-head"><h2>${title}</h2><button class="icon-btn" data-close aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
 
 /* ================= home ================= */
@@ -280,6 +283,7 @@ function afterLocalTurn(msg) {
   app.revealed = false;
   refresh();
   showCover(msg);
+  ding(0.35);
 }
 
 /* ================= game screen ================= */
@@ -333,13 +337,28 @@ function refresh() {
   renderChips();
   renderHand();
   renderActions();
-  board.setBoard(app.g.board, app.g.lastMove || [], app.animateNext);
+  const recent = R.recentMoves(app.g, viewerId());
+  board.setBoard(app.g.board, recent.flatMap(m => m.cells), app.animateNext);
+  renderRecent(recent);
   app.animateNext = false;
   board.setPending(app.pending, !app.ev ? 'neutral' : app.ev.ok ? 'good' : 'bad');
   const hintTile = app.sel;
   board.setHints(settings.hints && hintTile != null && viewerId() ? R.legalSpots(bmap(), app.pending, hintTile) : []);
   renderBanner();
   persist();
+}
+
+// "Lily played 3 tiles · +7", with a key to the pink frames. Tap to slide the table there.
+function moveText(l) {
+  const who = app.mode === 'online' && l.p === app.uid ? 'You' : app.g.players.find(p => p.id === l.p)?.name || 'Someone';
+  if (l.kind === 'swap') return `${who} swapped ${plural(l.tiles, 'tile')}`;
+  if (l.kind === 'pass') return `${who} passed`;
+  return `${who} played ${plural(l.tiles, 'tile')} · +${l.score + (l.bonus || 0)}`;
+}
+function renderRecent(moves) {
+  const el = $('recent');
+  el.innerHTML = moves.map((m, i) => `<button data-i="${i}" class="${m.cells.length ? '' : 'none'}"><i></i><span>${esc(moveText(m))}</span></button>`).join('');
+  el.querySelectorAll('button').forEach(b => b.onclick = () => board.focus(moves[+b.dataset.i].cells));
 }
 
 function renderChips() {
@@ -419,17 +438,17 @@ let drag = null;
 
 function onHandDown(e) {
   const tEl = e.target.closest('.htile');
-  if (!tEl || tEl.classList.contains('back') || app.busy) return;
+  if (!tEl || tEl.classList.contains('back') || app.busy || drag) return;
   const t = +tEl.dataset.t;
   if (app.swap) { app.swap.has(t) ? app.swap.delete(t) : app.swap.add(t); renderHand(); renderActions(); return; }
   e.preventDefault();
   waitForDrag(e, ev => startDrag(t, ev, tEl), () => { app.sel = app.sel === t ? null : t; refresh(); });
 }
 function onPendingDown(i, e) {
-  if (app.busy || app.swap) return;
+  if (app.busy || app.swap || drag) return;
   const p = app.pending[i];
   waitForDrag(e, ev => { app.pending.splice(app.pending.indexOf(p), 1); refresh(); startDrag(p.t, ev, null); },
-    () => { app.pending.splice(app.pending.indexOf(p), 1); refresh(); });
+    () => { app.pending.splice(app.pending.indexOf(p), 1); whoosh(); refresh(); });
 }
 // Distinguish a tap from a drag: run onDrag once the pointer moves 6px, else onTap.
 function waitForDrag(e, onDrag, onTap) {
@@ -442,11 +461,13 @@ function waitForDrag(e, onDrag, onTap) {
 
 function startDrag(t, e, srcEl) {
   const pid = viewerId();
-  if (!pid) return;
+  if (!pid || drag) return;
+  const fromBoard = !srcEl;
   app.sel = null;
   const ghost = document.createElement('div');
   ghost.className = 'htile drag-ghost';
   ghost.innerHTML = tileSVG(t, theme().tile);
+  ghost.style.setProperty('--ts', $('hand').querySelector('.htile')?.offsetWidth + 'px');
   document.body.append(ghost);
   if (!srcEl) { // coming from the board: give it a slot in the hand while dragging
     renderHand();
@@ -498,8 +519,9 @@ function startDrag(t, e, srcEl) {
     ghost.remove();
     board.setGhost(null);
     $('hand').classList.remove('drop');
-    if (drag.cell) app.pending.push({ x: drag.cell.x, y: drag.cell.y, t });
-    else if (drag.overHand) {
+    if (drag.cell) { app.pending.push({ x: drag.cell.x, y: drag.cell.y, t }); clack(); }
+    else if (fromBoard) whoosh();
+    if (drag.cell) { /* placed */ } else if (drag.overHand) {
       const o = handOrder(pid);
       const shown = [...$('hand').children].map(c => +c.dataset.t);
       app.order[pid] = shown.concat(o.filter(x => !shown.includes(x)));
@@ -516,6 +538,7 @@ function onCellTap(cell) {
   if (app.sel == null || !viewerId() || app.swap) return;
   if (!cellFree(cell.x, cell.y)) return;
   app.pending.push({ x: cell.x, y: cell.y, t: app.sel });
+  clack();
   app.sel = null;
   refresh();
 }
@@ -564,6 +587,7 @@ function doPass() {
 function renderBanner() {
   const b = $('banner'), g = app.g;
   const pr = app.mode === 'online' ? g.proposal : null;
+  $('stage').classList.toggle('has-banner', !!pr);
   if (!pr) { b.classList.remove('on'); return; }
   const by = g.players.find(p => p.id === pr.by)?.name || 'Someone';
   const what = pr.action === 'restart' ? 'restart the game' : 'end the game now';
@@ -636,6 +660,7 @@ function openSettings() {
     <div class="row"><label for="cTile">Tiles</label><input type="color" id="cTile" value="${th.tile}"></div>
     <div class="sect">Help</div>
     <label class="toggle"><span>Highlight spots where a selected tile fits</span><input type="checkbox" id="hintsT" ${settings.hints ? 'checked' : ''}></label>
+    <label class="toggle"><span>Sounds</span><input type="checkbox" id="soundsT" ${settings.sounds ? 'checked' : ''}></label>
     <p class="muted" style="font-size:14px">Moving the board: drag with one finger to slide it, pinch to zoom, and twist or slide two fingers to turn and tilt it. The buttons on the board zoom, rotate, tilt and fit everything in view. With a mouse: drag to slide, right-drag to turn, scroll to zoom.</p>
     ${inGame ? `<div class="sect">This game</div><button class="btn danger" id="endBtn" style="width:100%">End or restart the game…</button>` : ''}`, el => {
     el.querySelectorAll('[data-pos]').forEach(b => b.onclick = () => { settings.handPos = b.dataset.pos; saveSettings(); applySettings(); openSettings(); });
@@ -643,6 +668,7 @@ function openSettings() {
     el.querySelector('#cTable').oninput = e => { settings.table = e.target.value; saveSettings(); applySettings(); };
     el.querySelector('#cTile').oninput = e => { settings.tile = e.target.value; saveSettings(); applySettings(); };
     el.querySelector('#hintsT').onchange = e => { settings.hints = e.target.checked; saveSettings(); refresh(); };
+    el.querySelector('#soundsT').onchange = e => { settings.sounds = sound.on = e.target.checked; saveSettings(); clack(); };
     el.querySelector('#endBtn')?.addEventListener('click', chooseEnd);
   });
 }
@@ -725,6 +751,8 @@ async function openFriends(prefill = '') {
     <div class="sect">Join a friend’s game</div>
     <div class="row"><input id="fCode" maxlength="5" placeholder="Game code" value="${esc(prefill)}" style="text-transform:uppercase;letter-spacing:.15em;font-weight:800" autocomplete="off"><button class="btn" id="joinBtn">Join</button></div>
     <div class="sect">Your games</div><div id="myGames" class="log"><p class="muted">Loading…</p></div>
+    <div class="sect">Change devices</div>
+    <div class="agree-list" style="margin-top:0"><button class="btn" id="getGames">Bring my games to this device</button><button class="btn" id="sendGames">Send my games to another device</button></div>
     ${cloud.real ? '' : '<p class="muted" style="font-size:13px;margin-top:16px">Test mode: each browser tab acts as a separate device.</p>'}
     ${cloud.kind === 'firebase' && isIOS && !standalone ? '<p class="muted" style="font-size:13px;margin-top:16px">Tip: add this game to your Home Screen first and play from there. Games you join here in Safari stay in Safari.</p>' : ''}`;
   let seats = 2;
@@ -746,7 +774,8 @@ async function openFriends(prefill = '') {
     if (code.length !== 5) { toast('Game codes have 5 letters'); return; }
     try {
       await transact(cloud, code, doc => {
-        if (doc.players.some(p => p.id === cloud.uid)) return true;
+        if (doc.players.some(p => p.id === playerIn(doc, cloud.uid))) return true;
+        if (doc.kind === 'link') throw new Error('That code is for moving games between devices.');
         if (doc.status !== 'lobby') throw new Error('That game has already started.');
         if (doc.players.length >= doc.seats) throw new Error('That game is full.');
         doc.players.push({ id: cloud.uid, name: nm });
@@ -755,6 +784,8 @@ async function openFriends(prefill = '') {
       openOnline(code);
     } catch (e) { toast(e.message === 'That game no longer exists.' ? 'No game with that code' : errText(e)); }
   };
+  $('getGames').onclick = bringGames;
+  $('sendGames').onclick = sendGames;
   listMyGames();
 }
 const errText = e => {
@@ -763,6 +794,66 @@ const errText = e => {
   if (e?.code === 'invalid_argument') return 'You don’t have permission to save — ask the owner to invite you as an Editor.';
   return e?.message || 'Something went wrong. Try again.';
 };
+
+/* ---------- carrying games over to another device ----------
+   The new device posts a short code. The device that already has the games enters it,
+   which adds the new device to each game as the same player. Both can then play. */
+async function bringGames() {
+  const cloud = app.cloud, code = newCode(6), ref = cloud.db.doc(gamePath(code));
+  try {
+    await ref.set({ code, kind: 'link', status: 'lobby', players: [{ id: cloud.uid }], createdAt: Date.now() });
+  } catch (e) { toast(errText(e)); return; }
+  openModal(head('Bring your games here') + `<p>On the device you’ve been playing on, open <b>Play with friends</b>, tap <b>Send my games to another device</b> and enter this code:</p>
+    <div style="font-family:var(--head);font-size:46px;font-weight:700;letter-spacing:.1em;text-align:center;color:var(--accent)">${code}</div>
+    <p class="muted" style="text-align:center">Keep this open. Waiting for the other device…</p>`);
+  let finished = false;
+  const stop = ref.onSnapshot(async snap => {
+    const d = snap.exists ? snap.data() : null;
+    if (!d?.games || finished) return;
+    finished = true;
+    try {
+      for (const c of d.games) await cloud.db.doc(myIndex(cloud.uid) + '/' + c).set({ code: c, at: Date.now() });
+      if (d.name && !load('sixfold.myName', '')) save('sixfold.myName', d.name);
+      closeModal();
+      toast(`${plural(d.games.length, 'game')} ready on this device`);
+      if (app.screen === 'friends') openFriends();
+    } catch (e) { toast(errText(e)); }
+  }, e => toast(errText(e)));
+  onModalClose = () => { stop(); ref.delete().catch(() => {}); };
+}
+function sendGames() {
+  openModal(head('Send your games') + `<p>On the other device, open <b>Play with friends</b> and tap <b>Bring my games to this device</b>. Enter the code it shows:</p>
+    <div class="row"><input id="linkCode" maxlength="6" placeholder="6-letter code" aria-label="Code from the other device" style="text-transform:uppercase;letter-spacing:.15em;font-weight:800" autocomplete="off"><button class="btn primary" id="linkGo">Send</button></div>
+    <p class="muted" style="font-size:14px">Only use a code from your own device. It will be able to see your tiles and play your turns.</p>`, el => {
+    el.querySelector('#linkGo').onclick = async e => {
+      const btn = e.currentTarget, cloud = app.cloud, code = el.querySelector('#linkCode').value.trim().toUpperCase();
+      if (code.length !== 6) { toast('The code has 6 letters'); return; }
+      btn.disabled = true;
+      try {
+        const link = await cloud.db.doc(gamePath(code)).get();
+        const to = link.exists && link.data().kind === 'link' ? link.data().players[0].id : null;
+        if (!to) throw new Error('No device is showing that code');
+        if (to === cloud.uid) throw new Error('That code is from this same device');
+        const idx = await cloud.db.collection(myIndex(cloud.uid)).get();
+        const sent = [];
+        for (const { code: c } of idx.docs.map(d => d.data())) {
+          const snap = await cloud.db.doc(gamePath(c)).get();
+          if (!snap.exists || snap.data().status === 'over') continue;
+          const r = await transact(cloud, c, doc => {
+            const me = playerIn(doc, cloud.uid);
+            if (!doc.players.some(p => p.id === me) || doc.players.some(p => p.id === to)) return false;
+            (doc.devices ??= {})[to] = me;
+          });
+          if (r.ok) sent.push(c);
+        }
+        if (!sent.length) throw new Error('No games in progress to send');
+        await transact(cloud, code, doc => { doc.players.push({ id: cloud.uid }); doc.games = sent; doc.name = load('sixfold.myName', ''); });
+        closeModal();
+        toast(`Sent ${plural(sent.length, 'game')}. You can play on either device.`, 4000);
+      } catch (err) { toast(errText(err)); btn.disabled = false; }
+    };
+  });
+}
 
 async function listMyGames() {
   const box = $('myGames'), cloud = app.cloud;
@@ -781,7 +872,7 @@ async function listMyGames() {
       if (g) {
         if (g.status === 'lobby') st = `Waiting to start · ${g.players.length}/${g.seats}`;
         else if (g.status === 'over') st = 'Finished';
-        else { const c = g.players[g.order[g.turn]]; st = c.id === cloud.uid ? 'Your turn!' : `${c.name}’s turn`; }
+        else { const c = g.players[g.order[g.turn]]; st = c.id === playerIn(g, cloud.uid) ? 'Your turn!' : `${c.name}’s turn`; }
       }
       row.innerHTML = `<span><b></b><br><small class="muted"></small></span>`;
       row.querySelector('b').textContent = g ? g.players.map(p => p.name).join(', ') : code;
@@ -813,6 +904,7 @@ async function onGameDoc(doc, first) {
   const prev = app.g;
   if (prev && (doc.version ?? 0) < (prev.version ?? 0) && doc.status === prev.status) return; // stale
   app.g = doc;
+  app.uid = playerIn(doc, app.cloud.uid);
   if (doc.status === 'lobby') { renderLobby(doc); return; }
   const fresh = newLogEntries(doc);
   if (app.screen !== 'game') { await openGame(); board.fit(); }
@@ -822,8 +914,14 @@ async function onGameDoc(doc, first) {
     app.pending = app.pending.filter(p => mine.includes(p.t) && !m.has(R.key(p.x, p.y)));
     if (app.sel != null && !mine.includes(app.sel)) app.sel = null;
     const last = doc.log?.[doc.log.length - 1];
-    if (last && last.p !== app.uid) app.animateNext = true;
-    if (doc.status === 'playing' && R.currentPlayer(doc).id === app.uid && !(prev.status === 'playing' && R.currentPlayer(prev).id === app.uid)) toast('Your turn!');
+    if (last && last.p !== app.uid) {
+      app.animateNext = true;
+      if (last.kind === 'play') for (let i = 0; i < last.tiles; i++) clack(0.2 + i * 0.09);
+    }
+    if (doc.status === 'playing' && R.currentPlayer(doc).id === app.uid && !(prev.status === 'playing' && R.currentPlayer(prev).id === app.uid)) {
+      toast(last && last.kind !== 'play' && last.p !== app.uid ? `${moveText(last)}. Your turn!` : 'Your turn!');
+      ding(last?.kind === 'play' ? 0.9 : 0);
+    }
   }
   if (doc.status === 'over' && (!prev || prev.status !== 'over') && !first) showGameOver();
   refresh();
@@ -873,8 +971,8 @@ function renderLobby(g) {
     if (app.unsub) { app.unsub(); app.unsub = null; } // don't report our own cancel as "no longer exists"
     try {
       if (host) await app.cloud.db.doc(gamePath(g.code)).delete();
-      else await transact(app.cloud, g.code, doc => { doc.players = doc.players.filter(p => p.id !== app.uid); });
-      await app.cloud.db.doc(myIndex(app.uid) + '/' + g.code).delete();
+      else await transact(app.cloud, g.code, doc => { doc.players = doc.players.filter(p => p.id !== app.uid); for (const d in doc.devices || {}) if (doc.devices[d] === app.uid) delete doc.devices[d]; });
+      await app.cloud.db.doc(myIndex(app.cloud.uid) + '/' + g.code).delete();
     } catch (e) { toast(errText(e)); }
     goHome();
   };
@@ -940,8 +1038,12 @@ function bind() {
   $('hand').addEventListener('pointerdown', onHandDown);
   $('hand').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset.t) { e.preventDefault(); const t = +e.target.dataset.t; if (app.swap) { app.swap.has(t) ? app.swap.delete(t) : app.swap.add(t); renderHand(); renderActions(); } else { app.sel = app.sel === t ? null : t; refresh(); } } });
   $('shuffleBtn').onclick = () => { const pid = viewerId(); if (!pid) return; app.order[pid] = R.shuffle(handOrder(pid).slice()); refresh(); };
-  $('recallBtn').onclick = () => { app.pending = []; refresh(); };
+  $('recallBtn').onclick = () => { if (app.pending.length) whoosh(); app.pending = []; refresh(); };
   addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  // Turning a phone can leave the page scrolled slightly, which shifts where taps land
+  const settle = () => { scrollTo(0, 0); setTimeout(() => scrollTo(0, 0), 350); };
+  addEventListener('orientationchange', settle);
+  addEventListener('resize', settle);
 }
 
 function start(data = {}) {

@@ -179,11 +179,24 @@ export function hasAnyMove(board, hand) {
   return hand.some(t => legalSpots(board, [], t).length > 0);
 }
 
+// What this player should be shown: every move since their own last turn, newest first.
+// If nobody has moved since, their own last move. viewer null = just the newest move.
+export function recentMoves(s, viewer) {
+  const log = s.log || [], out = [];
+  for (let i = log.length - 1; i >= 0 && out.length < Math.max(1, s.players.length - 1); i--) {
+    if (out.length && (viewer == null || log[i].p === viewer)) break;
+    // moves saved by older versions have no cells; the newest one is still in lastMove
+    out.push({ ...log[i], cells: log[i].cells || (i === log.length - 1 ? s.lastMove : []) || [] });
+    if (log[i].p === viewer) break;
+  }
+  return out;
+}
+
 /* ---------- Game state (shared by pass-and-play and online) ----------
  state = {
    players:[{id,name}], order:[playerIndex...] (turn order), turn: index into order,
    bag:[ids], hands:{[playerId]:[ids]}, board:[[x,y,t]], scores:{[playerId]:n},
-   log:[{p,kind,score,tiles,sixfolds,bonus,at}], lastMove:[[x,y]], passes:0,
+   log:[{p,kind,score,tiles,sixfolds,bonus,cells,at}], lastMove:[[x,y]], passes:0,
    status:'playing'|'over', winner:[ids], version
  }
 */
@@ -236,7 +249,7 @@ export function applyPlay(s, placements) {
   s.scores[p.id] += ev.score + bonus;
   s.lastMove = placements.map(pl => [pl.x, pl.y]);
   s.passes = 0;
-  s.log.push({ p: p.id, kind: 'play', score: ev.score, tiles: placements.length, sixfolds: ev.sixfolds, bonus, at: Date.now() });
+  s.log.push({ p: p.id, kind: 'play', score: ev.score, tiles: placements.length, sixfolds: ev.sixfolds, bonus, cells: s.lastMove, at: Date.now() });
   if (s.log.length > 200) s.log.splice(0, s.log.length - 200);
   if (bonus) { finish(s); s.version++; } else endTurn(s);
   return { ok: true, eval: ev, bonus };

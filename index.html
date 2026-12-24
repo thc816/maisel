@@ -35,7 +35,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 input{font:inherit;font-size:16px;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;width:100%}
 h1,h2,h3{font-family:var(--head);font-weight:600;line-height:1.1;margin:0}
 h2{font-size:28px}h3{font-size:19px}
-.screen{position:fixed;inset:0;display:none;flex-direction:column;padding-top:var(--safe-t)}
+.screen{position:fixed;inset:0;display:none;flex-direction:column;padding:var(--safe-t) env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
 .screen.on{display:flex}
 .scroll-y{overflow-y:auto;-webkit-overflow-scrolling:touch}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:10px 20px;border-radius:14px;background:var(--panel2);font-weight:800;border:1px solid var(--line);transition:transform .08s,background .15s}
@@ -134,11 +134,26 @@ h2{font-size:28px}h3{font-size:19px}
 .stage.hand-top .view-ctrls{top:auto;bottom:10px}
 .status{text-align:center;font-weight:700;min-height:24px;font-size:15px}
 .status.bad{color:#ff9c9d}.status.good{color:var(--good)}
-.hand-row{display:flex;align-items:center;gap:8px;justify-content:center}
-.hand{display:flex;gap:7px;justify-content:center;min-height:calc(var(--ts) + 10px);align-items:center;padding:6px 4px;flex:1;max-width:520px;border-radius:14px}
+/* Tiles shrink to fit, so six always fit the row and never overlap the buttons */
+.hand-row{container-type:inline-size;width:100%;max-width:520px;margin:0 auto}
+.hand{--ts:min(54px,calc((100cqw - 44px)/6));display:flex;gap:7px;justify-content:center;min-height:calc(var(--ts) + 10px);align-items:center;padding:6px 4px;border-radius:14px}
 .hand.drop{background:rgba(255,255,255,.05)}
-.actions{display:flex;gap:8px;justify-content:center}
+.action-row{display:flex;gap:8px;justify-content:center;align-items:center}
+.actions{display:flex;gap:8px;justify-content:center;flex:1;max-width:408px}
 .actions .btn{flex:1;max-width:200px;min-height:46px;padding:8px 10px}
+.recent{position:absolute;left:10px;top:10px;right:64px;z-index:2;display:grid;gap:6px;justify-items:start;pointer-events:none}
+.recent button{pointer-events:auto;display:flex;align-items:center;gap:8px;max-width:100%;min-height:36px;padding:6px 12px;border-radius:12px;background:rgba(28,30,36,.88);color:#fff;border:1px solid rgba(255,255,255,.12);font-weight:700;font-size:14px;text-align:left}
+.recent i{flex:none;width:14px;height:14px;border-radius:4px;border:3px solid #ff4fa8}
+.recent .none i{border-color:var(--mute);border-style:dotted}
+.stage.has-banner .recent{display:none}
+/* Phone on its side: one compact row, so the table keeps its space */
+@media (orientation:landscape) and (max-height:500px){
+  .dock{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 12px;align-items:center;padding-top:6px}
+  .status{grid-column:1/-1;min-height:20px;font-size:14px}
+  .view-ctrls{grid-template-columns:repeat(2,auto)}
+  .recent{right:120px}
+  #game .topbar{padding:4px 10px}
+}
 .cover{position:absolute;inset:0;z-index:30;background:rgba(10,11,14,.9);backdrop-filter:blur(10px);display:none;place-items:center;padding:24px;text-align:center}
 .cover.on{display:grid}
 .cover .card{max-width:420px;display:grid;gap:14px}
@@ -279,6 +294,7 @@ input[type=color]{width:56px;height:44px;padding:4px;border-radius:10px}
   <div class="stage" id="stage">
     <div class="board" id="board">
       <div class="banner" id="banner"></div>
+      <div class="recent" id="recent"></div>
       <div class="view-ctrls">
         <button class="icon-btn" data-view="in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
         <button class="icon-btn" data-view="out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -290,12 +306,12 @@ input[type=color]{width:56px;height:44px;padding:4px;border-radius:10px}
     </div>
     <div class="dock" id="dock">
       <div class="status" id="status"></div>
-      <div class="hand-row">
+      <div class="hand-row"><div class="hand" id="hand"></div></div>
+      <div class="action-row">
         <button class="icon-btn" id="shuffleBtn" aria-label="Shuffle your tiles"><svg viewBox="0 0 24 24"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></button>
-        <div class="hand" id="hand"></div>
+        <div class="actions" id="actions"></div>
         <button class="icon-btn" id="recallBtn" aria-label="Take back tiles from the board"><svg viewBox="0 0 24 24"><path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
       </div>
-      <div class="actions" id="actions"></div>
     </div>
     <div class="cover" id="cover"></div>
   </div>

@@ -56,9 +56,15 @@ export class Board3D {
 
     this.ringGeo = new THREE.RingGeometry(0.67, 0.75, 4, 1, Math.PI / 4);
     this.ringGeo.rotateX(-Math.PI / 2);
-    this.lastMat = new THREE.MeshBasicMaterial({ color: 0xffc400, transparent: true, opacity: 0.95 });
+    this.lastMat = new THREE.MeshBasicMaterial({ color: 0xff4fa8, transparent: true, opacity: 1, polygonOffset: true, polygonOffsetFactor: -4 });
     this.goodMat = new THREE.MeshBasicMaterial({ color: 0x2ed47a, transparent: true, opacity: 0.95 });
     this.badMat = new THREE.MeshBasicMaterial({ color: 0xff3b3b, transparent: true, opacity: 0.95 });
+    // Last-move frame: a bright border on the tile's top face, so neighbors can't hide it
+    const sq = (h) => [[-h, -h], [h, -h], [h, h], [-h, h]].map(p => new THREE.Vector2(...p));
+    const frame = new THREE.Shape(sq(0.415));
+    frame.holes.push(new THREE.Path(sq(0.35)));
+    this.frameGeo = new THREE.ShapeGeometry(frame);
+    this.frameGeo.rotateX(-Math.PI / 2);
     this.hintGeo = new THREE.PlaneGeometry(0.86, 0.86);
     this.hintGeo.rotateX(-Math.PI / 2);
     this.hintMat = new THREE.MeshBasicMaterial({ color: 0x2ed47a, transparent: true, opacity: 0.22, depthWrite: false });
@@ -72,6 +78,7 @@ export class Board3D {
     this.tileMeshes = new Map(); // "x,y" -> group
     this.pendingMeshes = [];
     this.anims = [];
+    this.calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 
     const c = new OrbitControls(this.camera, this.canvas);
     c.enableDamping = true;
@@ -143,6 +150,7 @@ export class Board3D {
       a.fn(1 - (1 - k) ** 3);
       return k < 1;
     });
+    if (!this.calm) this.lastMat.opacity = 0.92 + 0.08 * Math.sin(t / 420); // gentle pulse on the last move
     this.controls.update();
     if (this.onFrame) this.onFrame();
     this.renderer.render(this.scene, this.camera);
@@ -215,9 +223,10 @@ export class Board3D {
     this._hadBoard = true;
     this.markers.clear();
     for (const [x, y] of lastMove) {
-      const r = new THREE.Mesh(this.ringGeo, this.lastMat);
-      r.position.set(x, 0.006, y);
-      r.scale.setScalar(1.02);
+      const g = this.tileMeshes.get(key(x, y));
+      if (!g) continue;
+      const r = new THREE.Mesh(this.frameGeo, this.lastMat);
+      r.position.set(x, H + 0.008, y);
       this.markers.add(r);
     }
     this._recenterGrid();
@@ -353,6 +362,12 @@ export class Board3D {
     const steps = [0.02, 0.62, 1.12];
     const next = steps.find(s => s > p + 0.05) ?? steps[0];
     this.setView({ polar: next });
+  }
+  // Slide over to some cells, keeping the current angle
+  focus(cells) {
+    if (!cells.length) return;
+    const xs = cells.map(c => c[0]), ys = cells.map(c => c[1]);
+    this.setView({ target: new THREE.Vector3((Math.min(...xs) + Math.max(...xs)) / 2, 0, (Math.min(...ys) + Math.max(...ys)) / 2), dist: clamp(this._base().dist, 8, 14) });
   }
   fit() {
     const b = this.bounds();

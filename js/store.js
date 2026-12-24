@@ -34,7 +34,8 @@ export async function getCloud() {
 // Firestore can't store arrays inside arrays (the board is a list of [x, y, tile]),
 // so each document is kept as JSON text, plus the two fields the security rules check.
 const FB = 'https://www.gstatic.com/firebasejs/10.12.2/';
-const pack = d => ({ j: JSON.stringify(d), uids: (d.players || []).map(p => p.id), status: d.status ?? null });
+// "devices" maps an extra device's ID to the player it belongs to; those devices may make moves too.
+const pack = d => ({ j: JSON.stringify(d), uids: [...new Set([...(d.players || []).map(p => p.id), ...Object.keys(d.devices || {})])], status: d.status ?? null });
 const unpack = raw => raw == null ? undefined : (typeof raw.j === 'string' ? JSON.parse(raw.j) : raw);
 
 async function firebaseCloud(config) {
@@ -122,10 +123,13 @@ function mockDb() {
 export const gamePath = code => 'games/' + code;
 export const myIndex = (uid) => 'data/users/' + uid;
 
-export function newCode() {
+// Which player this device is in a game (its own ID, unless the game was carried over from another device)
+export const playerIn = (doc, uid) => doc.devices?.[uid] ?? uid;
+
+export function newCode(n = 5) {
   const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   let s = '';
-  for (let i = 0; i < 5; i++) s += a[Math.floor(Math.random() * a.length)];
+  for (let i = 0; i < n; i++) s += a[Math.floor(Math.random() * a.length)];
   return s;
 }
 
